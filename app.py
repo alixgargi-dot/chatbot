@@ -1,4 +1,4 @@
-import base64, hashlib, io, logging
+import hashlib, io, logging, time
 import streamlit as st
 from google import genai
 from google.genai import types
@@ -9,7 +9,7 @@ st.set_page_config(page_title="Health Buddy")
 
 SYSTEM = """You are Health Buddy, a friendly health voice assistant.
 Always reply in simple English, even if the user speaks another language.
-Use 2 to 4 short sentences, no lists or emojis. Ask one question at a time.
+Use 1 or 2 short sentences, no lists or emojis. Ask one question at a time.
 You are not a doctor: do not confirm diseases or give prescription drugs or doses.
 For chest pain, trouble breathing, fainting, stroke signs, heavy bleeding,
 poisoning or self-harm thoughts, first say to call 112 or go to a hospital.
@@ -22,18 +22,20 @@ class Turn(BaseModel):
 @st.cache_resource
 def get_client():
     return genai.Client(api_key=st.secrets["GEMINI_API_KEY"],
-                        http_options=types.HttpOptions(timeout=60_000))
+                        http_options=types.HttpOptions(timeout=30_000))
 
 def think(wav, history):
     contents = []
-    for t in history[-8:]:
+    for t in history[-4:]:
         contents.append(types.Content(role="user", parts=[types.Part(text=t.heard)]))
         contents.append(types.Content(role="model", parts=[types.Part(text=t.reply)]))
     contents.append(types.Content(role="user", parts=[
         types.Part.from_bytes(data=wav, mime_type="audio/wav")]))
-    config = types.GenerateContentConfig(system_instruction=SYSTEM,
-        response_mime_type="application/json", response_schema=Turn)
-    for model in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]:
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM,
+        response_mime_type="application/json", response_schema=Turn,
+        thinking_config=types.ThinkingConfig(thinking_level="minimal"))
+    for model in ["gemini-3.5-flash-lite", "gemini-3.6-flash"]:
         try:
             res = get_client().models.generate_content(
                 model=model, contents=contents, config=config)
@@ -41,23 +43,12 @@ def think(wav, history):
                 return res.parsed
         except Exception:
             logging.exception("model %s failed", model)
-    raise RuntimeError("All models are busy")
+    raise RuntimeError("Models are busy")
 
 def speak(text):
-    for model in ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]:
-        try:
-            out = get_client().interactions.create(
-                model=model,
-                input=[{"type": "user_input",
-                        "content": [{"type": "text", "text": text}]}],
-                response_format={"type": "audio"},
-                generation_config={"speech_config": [{"voice": "Sulafat"}]})
-            return base64.b64decode(out.output_audio.data), "audio/wav"
-        except Exception:
-            logging.exception("voice %s failed", model)
-    buf = io.BytesIO()  # backup voice
+    buf = io.BytesIO()
     gTTS(text, lang="en", tld="co.in").write_to_fp(buf)
-    return buf.getvalue(), "audio/mp3"
+    return buf.getvalue()
 
 st.title("Health Buddy")
 st.caption("This is not a doctor. In an emergency, call 112.")
@@ -70,12 +61,16 @@ if audio:
     if audio_id != st.session_state.get("last_id"):
         st.session_state.last_id = audio_id
         try:
-            with st.spinner("Listening..."):
+            start = time.time()
+            with st.spinner("Thinking..."):
                 turn = think(wav, history)
+            thought = time.time()
+            live = st.empty()
+            live.info(turn.reply)
+            st.audio(speak(turn.reply), format="audio/mp3", autoplay=True)
+            live.empty()
             history.append(turn)
-            with st.spinner("Preparing the voice..."):
-                data, mime = speak(turn.reply)
-            st.audio(data, format=mime, autoplay=True)
+            st.caption(f"Answer: {thought - start:.1f}s, voice: {time.time() - thought:.1f}s")
         except Exception as e:
             logging.exception("turn failed")
             st.error(f"Something went wrong ({type(e).__name__}). Record again.")
