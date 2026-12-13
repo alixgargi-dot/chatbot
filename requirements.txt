@@ -1,2 +1,4 @@
-streamlit
-openai
+streamlit>=1.42
+google-genai>=2.25.0
+pydantic>=2
+gTTS>=2.5
